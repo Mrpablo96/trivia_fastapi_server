@@ -1,0 +1,32 @@
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import declarative_base, sessionmaker
+#------------------create the engine-------------------
+engine = create_engine('sqlite:///data.db',echo=True,connect_args={'check_same_thread': False})
+
+#------------------define the base-------------------
+base = declarative_base()
+
+#-----------------create the session local----------
+session_local = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+def migrate_schema():
+    """Keep existing SQLite user records while applying the current schema."""
+    inspector = inspect(engine)
+    if "user" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("user")}
+        with engine.begin() as connection:
+            for obsolete_column in ("name", "phone_number"):
+                if obsolete_column in columns:
+                    connection.execute(text(f'ALTER TABLE "user" DROP COLUMN "{obsolete_column}"'))
+            connection.execute(text('DROP TABLE IF EXISTS "products"'))
+    else:
+        with engine.begin() as connection:
+            connection.execute(text('DROP TABLE IF EXISTS "products"'))
+
+#-----------------create get_db function-----------
+def get_db():
+    db = session_local()
+    try:
+        yield db
+    finally:
+        db.close()

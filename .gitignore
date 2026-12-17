@@ -1,0 +1,9 @@
+__pycahce__/
+*.py[cod]
+Include/
+Lib/
+Scripts/
+.idea/
+data.db
+.env
+pyvenv.cfg

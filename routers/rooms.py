@@ -1,0 +1,54 @@
+from secrets import randbelow
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+from database import get_db
+import models
+from OAuth2 import get_current_user
+
+router = APIRouter(prefix="/rooms", tags=["rooms"])
+
+class RoomInput(BaseModel):
+    name: str = Field(min_length=3, max_length=20)
+    capacity: int = Field(ge=2, le=10)
+
+def room_data(db, room, user):
+    members = db.query(models.user).join(models.room_member, models.user.id == models.room_member.user_id).filter(models.room_member.room_id == room.id).all()
+    return {"id": room.id, "name": room.name, "capacity": room.capacity,
+            "players": [m.username for m in members], "is_admin": room.admin_id == user.id}
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    code = str(100000 + randbelow(900000))
+    while db.query(models.room).filter_by(id=code).first(): code = str(100000 + randbelow(900000))
+    room = models.room(id=code, name=request.name, capacity=request.capacity, admin_id=current_user.id)
+    db.add(room); db.flush()
+    db.add(models.room_member(room_id=code, user_id=current_user.id)); db.commit(); db.refresh(room)
+    return room_data(db, room, current_user)
+
+@router.post("/{code}/join")
+def join_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    exists = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
+    members = db.query(models.room_member).filter_by(room_id=code).count()
+    if not exists:
+        if members >= room.capacity: raise HTTPException(status_code=409, detail="Room is full")
+        db.add(models.room_member(room_id=code, user_id=current_user.id)); db.commit()
+    return room_data(db, room, current_user)
+
+@router.get("/{code}")
+def get_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if not db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first():
+        raise HTTPException(status_code=403, detail="Join this room first")
+    return room_data(db, room, current_user)
+
+@router.delete("/{code}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id != current_user.id: raise HTTPException(status_code=403, detail="Only the room admin can delete it")
+    db.query(models.room_member).filter_by(room_id=code).delete()
+    db.delete(room); db.commit()
