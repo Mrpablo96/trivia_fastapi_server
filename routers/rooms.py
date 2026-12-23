@@ -14,7 +14,7 @@ class RoomInput(BaseModel):
 
 class ScoreUpdate(BaseModel):
     username: str = Field(min_length=1, max_length=20)
-    points: int = Field(ge=0, le=1000000)
+    points: int = Field(ge=200, le=1000)
 
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
@@ -23,10 +23,13 @@ def room_data(db, room, user):
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
+            "admin_username": db.query(models.user.username).filter_by(id=room.admin_id).scalar(),
             "is_admin": room.admin_id == user.id}
 
-@router.post("/{code}/scores")
+@router.post("/{code}/scores/increase")
 def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    if request.points not in (200, 400, 600, 800, 1000):
+        raise HTTPException(status_code=422, detail="Points must be 200, 400, 600, 800, or 1000")
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
     if room.admin_id != current_user.id:
@@ -35,9 +38,9 @@ def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db),
     if not target: raise HTTPException(status_code=404, detail="Player not found")
     member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
-    member.points = request.points
+    member.points += request.points
     db.commit()
-    return {"username": target.username, "points": member.points}
+    return {"username": target.username, "points": member.points, "added": request.points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
