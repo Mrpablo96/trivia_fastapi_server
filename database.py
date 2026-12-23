@@ -28,6 +28,12 @@ def migrate_schema():
         if "points" not in columns:
             with engine.begin() as connection:
                 connection.execute(text('ALTER TABLE "room_member" ADD COLUMN points INTEGER NOT NULL DEFAULT 0'))
+    inspector = inspect(engine)
+    if "room" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("room")}
+        if "active_player_id" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "room" ADD COLUMN active_player_id INTEGER NULL'))
 
 #-----------------create get_db function-----------
 def get_db():

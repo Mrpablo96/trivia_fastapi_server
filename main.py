@@ -89,6 +89,10 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             content = str(data.get("content", "")).strip()[:1000]
             if not content:
                 continue
+            db.refresh(room)
+            if room.active_player_id != user.id:
+                await websocket.send_json({"type":"error", "detail":"Only the player with the current turn can send chat messages"})
+                continue
             item = models.chat_message(room_id=room_id, user_id=user.id,
                                        username=user.username, content=content)
             db.add(item); db.commit(); db.refresh(item)

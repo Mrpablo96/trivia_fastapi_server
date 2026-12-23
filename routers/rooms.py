@@ -16,6 +16,9 @@ class ScoreUpdate(BaseModel):
     username: str = Field(min_length=1, max_length=20)
     points: int = Field(ge=200, le=1000)
 
+class TurnUpdate(BaseModel):
+    username: str = Field(min_length=1, max_length=20)
+
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
@@ -24,7 +27,25 @@ def room_data(db, room, user):
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
             "admin_username": db.query(models.user.username).filter_by(id=room.admin_id).scalar(),
+            "active_username": db.query(models.user.username).filter_by(id=room.active_player_id).scalar() if room.active_player_id else None,
+            "is_turn": room.active_player_id == user.id,
             "is_admin": room.admin_id == user.id}
+
+@router.post("/{code}/turn")
+def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the room admin can give the turn")
+    target = db.query(models.user).filter_by(username=request.username).first()
+    if not target: raise HTTPException(status_code=404, detail="Player not found")
+    if target.id == room.admin_id:
+        raise HTTPException(status_code=400, detail="The admin is the referee and cannot take a player turn")
+    if not db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first():
+        raise HTTPException(status_code=404, detail="Player is not in this room")
+    room.active_player_id = target.id
+    db.commit()
+    return {"active_username": target.username}
 
 @router.post("/{code}/scores/increase")
 def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
@@ -78,6 +99,8 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
     membership = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
     if not membership:
         raise HTTPException(status_code=403, detail="You are not a member of this room")
+    if room.active_player_id == current_user.id:
+        room.active_player_id = None
     db.delete(membership)
     remaining = (db.query(models.room_member)
                  .filter(models.room_member.room_id == code, models.room_member.user_id != current_user.id)
@@ -106,6 +129,8 @@ def kick_member(code: str, username: str, db: Session = Depends(get_db), current
     membership = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not membership:
         raise HTTPException(status_code=404, detail="Player is not in this room")
+    if room.active_player_id == target.id:
+        room.active_player_id = None
     db.delete(membership)
     db.commit()
     return {"message": f"{username} was removed from the room"}
