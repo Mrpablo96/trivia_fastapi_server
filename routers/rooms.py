@@ -45,6 +45,46 @@ def get_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_
         raise HTTPException(status_code=403, detail="Join this room first")
     return room_data(db, room, current_user)
 
+@router.post("/{code}/leave")
+def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    membership = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
+    if not membership:
+        raise HTTPException(status_code=403, detail="You are not a member of this room")
+    db.delete(membership)
+    remaining = (db.query(models.room_member)
+                 .filter(models.room_member.room_id == code, models.room_member.user_id != current_user.id)
+                 .order_by(models.room_member.id).all())
+    if not remaining:
+        db.delete(room)
+        db.commit()
+        return {"message": "You left the room. The empty room was closed."}
+    if room.admin_id == current_user.id:
+        room.admin_id = remaining[0].user_id
+    db.commit()
+    return {"message": "You left the room."}
+
+@router.delete("/{code}/members/{username}", status_code=status.HTTP_200_OK)
+def kick_member(code: str, username: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the room admin can kick players")
+    target = db.query(models.user).filter_by(username=username).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Player not found")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="The room admin cannot kick themselves")
+    membership = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
+    if not membership:
+        raise HTTPException(status_code=404, detail="Player is not in this room")
+    db.delete(membership)
+    db.commit()
+    return {"message": f"{username} was removed from the room"}
+
 @router.delete("/{code}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()

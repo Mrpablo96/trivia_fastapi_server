@@ -1,6 +1,5 @@
 from jose import jwt , JWTError
 from datetime import datetime , timedelta , timezone
-from fastapi import Depends, HTTPException , status
 import os
 import schema
 import models

@@ -1,5 +1,6 @@
 from database import base
-from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Text
+from datetime import datetime, timezone
 
 class user(base):
     __tablename__ = 'user'
@@ -19,3 +20,12 @@ class room_member(base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     room_id = Column(String, ForeignKey('room.id', ondelete='CASCADE'), nullable=False)
     user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
+
+class chat_message(base):
+    __tablename__ = 'chat_message'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    room_id = Column(String, ForeignKey('room.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
+    username = Column(String, nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
