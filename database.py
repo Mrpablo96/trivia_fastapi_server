@@ -22,6 +22,12 @@ def migrate_schema():
     else:
         with engine.begin() as connection:
             connection.execute(text('DROP TABLE IF EXISTS "products"'))
+    inspector = inspect(engine)
+    if "room_member" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("room_member")}
+        if "points" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "room_member" ADD COLUMN points INTEGER NOT NULL DEFAULT 0'))
 
 #-----------------create get_db function-----------
 def get_db():

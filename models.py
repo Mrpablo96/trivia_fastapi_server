@@ -20,6 +20,7 @@ class room_member(base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     room_id = Column(String, ForeignKey('room.id', ondelete='CASCADE'), nullable=False)
     user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
+    points = Column(Integer, nullable=False, default=0)
 
 class chat_message(base):
     __tablename__ = 'chat_message'

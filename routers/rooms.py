@@ -12,10 +12,32 @@ class RoomInput(BaseModel):
     name: str = Field(min_length=3, max_length=20)
     capacity: int = Field(ge=2, le=10)
 
+class ScoreUpdate(BaseModel):
+    username: str = Field(min_length=1, max_length=20)
+    points: int = Field(ge=0, le=1000000)
+
 def room_data(db, room, user):
-    members = db.query(models.user).join(models.room_member, models.user.id == models.room_member.user_id).filter(models.room_member.room_id == room.id).all()
+    members = (db.query(models.user, models.room_member.points)
+               .join(models.room_member, models.user.id == models.room_member.user_id)
+               .filter(models.room_member.room_id == room.id).all())
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
-            "players": [m.username for m in members], "is_admin": room.admin_id == user.id}
+            "players": [m.username for m, _ in members],
+            "scores": {m.username: points for m, points in members},
+            "is_admin": room.admin_id == user.id}
+
+@router.post("/{code}/scores")
+def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the room admin can update scores")
+    target = db.query(models.user).filter_by(username=request.username).first()
+    if not target: raise HTTPException(status_code=404, detail="Player not found")
+    member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
+    if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
+    member.points = request.points
+    db.commit()
+    return {"username": target.username, "points": member.points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
