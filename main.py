@@ -66,10 +66,13 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
     try:
         try:
             payload = jwt.decode(token, __import__('auth_token').SECRET_KEY, algorithms=[__import__('auth_token').ALGORITHM])
-            username = payload.get("sub")
+            username = payload.get("sub") if payload.get("type", "access") == "access" else None
         except JWTError:
             username = None
-        user = db.query(models.user).filter_by(username=username).first() if username else None
+        user = None
+        if username:
+            user = (db.query(models.user).filter_by(id=payload["uid"]).first() if "uid" in payload
+                    else db.query(models.user).filter_by(username=username).first())
         room = db.query(models.room).filter_by(id=room_id).first()
         membership = db.query(models.room_member).filter_by(room_id=room_id, user_id=user.id).first() if user and room else None
         if not membership:
@@ -89,9 +92,15 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             content = str(data.get("content", "")).strip()[:1000]
             if not content:
                 continue
-            db.refresh(room)
-            if room.active_player_id != user.id:
-                await websocket.send_json({"type":"error", "detail":"Only the player with the current turn can send chat messages"})
+            room = db.query(models.room).filter_by(id=room_id).populate_existing().first()
+            if not room:
+                await websocket.close(code=4404, reason="Room deleted")
+                return
+            if not db.query(models.room_member).filter_by(room_id=room_id, user_id=user.id).first():
+                await websocket.close(code=4403, reason="Room membership required")
+                return
+            if room.admin_id != user.id and room.active_player_id != user.id:
+                await websocket.send_json({"type":"error", "detail":"Wait until the admin gives you the turn before sending chat messages"})
                 continue
             item = models.chat_message(room_id=room_id, user_id=user.id,
                                        username=user.username, content=content)
