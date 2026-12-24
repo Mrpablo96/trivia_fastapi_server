@@ -96,6 +96,8 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
     room = db.query(models.room).filter_by(id=code).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id == current_user.id:
+        raise HTTPException(status_code=409, detail="The room admin must end the room")
     membership = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
     if not membership:
         raise HTTPException(status_code=403, detail="You are not a member of this room")
@@ -109,8 +111,6 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
         db.delete(room)
         db.commit()
         return {"message": "You left the room. The empty room was closed."}
-    if room.admin_id == current_user.id:
-        room.admin_id = remaining[0].user_id
     db.commit()
     return {"message": "You left the room."}
 
