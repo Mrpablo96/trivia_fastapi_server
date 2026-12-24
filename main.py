@@ -55,7 +55,7 @@ class RoomChat:
             try:
                 await socket.send_json(message)
             except Exception:
-                self.disconnect(room_id, socket)
+                self.connections.get(room_id, set()).discard(socket)
 
 chat = RoomChat()
 
@@ -63,6 +63,7 @@ chat = RoomChat()
 async def room_chat(websocket: WebSocket, room_id: str, token: str):
     from database import session_local
     db = session_local()
+    connected = False
     try:
         try:
             payload = jwt.decode(token, __import__('auth_token').SECRET_KEY, algorithms=[__import__('auth_token').ALGORITHM])
@@ -79,6 +80,7 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             await websocket.close(code=4403, reason="Room membership required")
             return
         online = await chat.connect(room_id, user.username, websocket)
+        connected = True
         await chat.broadcast(room_id, {"type":"presence_snapshot", "online":online})
         history = (db.query(models.chat_message).filter_by(room_id=room_id)
                    .order_by(models.chat_message.id.desc()).limit(100).all())
@@ -110,7 +112,7 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
     except WebSocketDisconnect:
         pass
     finally:
-        went_offline = chat.disconnect(room_id, user.username if 'user' in locals() and user else '', websocket)
+        went_offline = chat.disconnect(room_id, user.username, websocket) if connected else False
         if went_offline:
             await chat.broadcast(room_id, {"type":"presence", "username":user.username, "online":False})
         db.close()
