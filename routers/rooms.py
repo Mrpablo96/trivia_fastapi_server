@@ -43,7 +43,10 @@ def require_turn(db, code, user, event):
 @router.post("/{code}/events/question")
 async def announce_question(code: str, request: QuestionEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = require_turn(db, code, current_user, request)
-    room.current_question = f"{request.category}_{request.points}{'_2' if request.copy == 2 else ''}.html"
+    question = f"{request.category}_{request.points}{'_2' if request.copy == 2 else ''}.html"
+    if room.current_question and room.current_question != question:
+        raise HTTPException(status_code=409, detail="A question is already active")
+    room.current_question = question
     item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار السؤال {request.points} في فئة "{CATEGORY_NAMES[request.category]}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
@@ -57,6 +60,9 @@ async def announce_answer(code: str, request: AnswerEvent, db: Session = Depends
         raise HTTPException(status_code=409, detail="This question is no longer active")
     if request.option not in ("A", "B", "C", "D"):
         raise HTTPException(status_code=422, detail="Invalid answer option")
+    if room.selected_option is not None:
+        raise HTTPException(status_code=409, detail="تم تأكيد الإجابة مسبقاً")
+    room.selected_option = request.option
     item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار الخيار "{request.option}" في السؤال {request.points} في الفئة "{CATEGORY_NAMES[request.category]}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
@@ -68,6 +74,7 @@ def room_data(db, room, user):
                .filter(models.room_member.room_id == room.id).all())
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
+            "selected_option": room.selected_option if room.active_player_id == user.id else None,
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
             "admin_username": db.query(models.user.username).filter_by(id=room.admin_id).scalar(),
@@ -89,6 +96,7 @@ async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="Player is not in this room")
     if room.active_player_id != target.id:
         room.current_question = None
+        room.selected_option = None
     room.active_player_id = target.id
     item = add_announcement(db, code, current_user.id, f'تم اعطاء الدور للاعب "{target.username}"')
     db.commit()
@@ -102,6 +110,7 @@ async def close_question(code: str, db: Session = Depends(get_db), current_user=
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can close the question")
     room.current_question = None
+    room.selected_option = None
     db.commit()
     return {"ok": True}
 
@@ -116,6 +125,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
         raise HTTPException(status_code=409, detail="This player does not have the turn")
     room.active_player_id = None
     room.current_question = None
+    room.selected_option = None
     item = add_announcement(db, code, current_user.id, f'اجابة خاطئة ! انتهى دور الاعب: "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
@@ -136,6 +146,7 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     member.points += request.points
     if room.active_player_id == target.id and room.current_question:
         room.current_question = None
+        room.selected_option = None
         room.active_player_id = None
     item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
     db.commit()
@@ -183,6 +194,7 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
     if room.active_player_id == current_user.id:
         room.active_player_id = None
         room.current_question = None
+        room.selected_option = None
     db.delete(membership)
     remaining = (db.query(models.room_member)
                  .filter(models.room_member.room_id == code, models.room_member.user_id != current_user.id)
@@ -213,6 +225,7 @@ async def kick_member(code: str, username: str, db: Session = Depends(get_db), c
     if room.active_player_id == target.id:
         room.active_player_id = None
         room.current_question = None
+        room.selected_option = None
     db.delete(membership)
     item = add_announcement(db, code, current_user.id, f'قام الادمن بطرد اللاعب "{target.username}" من الروم')
     db.commit()

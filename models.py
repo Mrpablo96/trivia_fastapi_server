@@ -16,6 +16,7 @@ class room(base):
     admin_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     active_player_id = Column(Integer, ForeignKey('user.id'), nullable=True)
     current_question = Column(String, nullable=True)
+    selected_option = Column(String, nullable=True)
 
 class room_member(base):
     __tablename__ = 'room_member'
