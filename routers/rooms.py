@@ -1,4 +1,5 @@
 from secrets import randbelow
+import json
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -68,12 +69,20 @@ async def announce_answer(code: str, request: AnswerEvent, db: Session = Depends
     await publish_announcement(db, item, room.admin_id)
     return {"ok": True}
 
+def mark_question(room, result):
+    if not room.current_question:
+        return
+    results = json.loads(room.question_results or "{}")
+    results[room.current_question] = result
+    room.question_results = json.dumps(results)
+
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
                .filter(models.room_member.room_id == room.id).all())
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
+            "question_results": json.loads(room.question_results or "{}"),
             "selected_option": room.selected_option if room.active_player_id == user.id else None,
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
@@ -123,6 +132,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
     target = db.query(models.user).filter_by(username=request.username).first()
     if not target or room.active_player_id != target.id:
         raise HTTPException(status_code=409, detail="This player does not have the turn")
+    mark_question(room, "wrong")
     room.active_player_id = None
     room.current_question = None
     room.selected_option = None
@@ -145,6 +155,7 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
     member.points += request.points
     if room.active_player_id == target.id and room.current_question:
+        mark_question(room, "correct")
         room.current_question = None
         room.selected_option = None
         room.active_player_id = None
