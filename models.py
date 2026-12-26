@@ -1,5 +1,5 @@
 from database import base
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Text
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Text, Boolean
 from datetime import datetime, timezone
 
 class user(base):
@@ -30,4 +30,5 @@ class chat_message(base):
     user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     username = Column(String, nullable=False)
     content = Column(Text, nullable=False)
+    is_system = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

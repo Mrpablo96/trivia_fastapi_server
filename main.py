@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import schema
 import models
 import uvicorn
+from room_events import chat, message_data
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -23,41 +24,6 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.include_router(users.router)
 app.include_router(login.router)
 app.include_router(rooms.router)
-
-class RoomChat:
-    def __init__(self):
-        self.connections = {}
-        self.users = {}
-
-    async def connect(self, room_id, username, websocket):
-        await websocket.accept()
-        self.connections.setdefault(room_id, set()).add(websocket)
-        room_users = self.users.setdefault(room_id, {})
-        room_users[username] = room_users.get(username, 0) + 1
-        return list(room_users)
-
-    def disconnect(self, room_id, username, websocket):
-        members = self.connections.get(room_id)
-        if members:
-            members.discard(websocket)
-            if not members:
-                self.connections.pop(room_id, None)
-        room_users = self.users.get(room_id, {})
-        if username in room_users:
-            room_users[username] -= 1
-            if room_users[username] <= 0:
-                room_users.pop(username)
-                return True
-        return False
-
-    async def broadcast(self, room_id, message):
-        for socket in list(self.connections.get(room_id, set())):
-            try:
-                await socket.send_json(message)
-            except Exception:
-                self.connections.get(room_id, set()).discard(socket)
-
-chat = RoomChat()
 
 @app.websocket("/rooms/{room_id}/chat")
 async def room_chat(websocket: WebSocket, room_id: str, token: str):
@@ -84,11 +50,7 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
         await chat.broadcast(room_id, {"type":"presence_snapshot", "online":online})
         history = (db.query(models.chat_message).filter_by(room_id=room_id)
                    .order_by(models.chat_message.id.desc()).limit(100).all())
-        await websocket.send_json({"type": "history", "messages": [
-            {"username": item.username, "content": item.content,
-             "created_at": item.created_at.isoformat()}
-            for item in reversed(history)
-        ]})
+        await websocket.send_json({"type": "history", "messages": [message_data(item, room.admin_id) for item in reversed(history)]})
         while True:
             data = await websocket.receive_json()
             content = str(data.get("content", "")).strip()[:1000]
@@ -107,8 +69,7 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             item = models.chat_message(room_id=room_id, user_id=user.id,
                                        username=user.username, content=content)
             db.add(item); db.commit(); db.refresh(item)
-            await chat.broadcast(room_id, {"type": "message", "username": item.username,
-                "content": item.content, "created_at": item.created_at.isoformat()})
+            await chat.broadcast(room_id, {"type": "message", **message_data(item, room.admin_id)})
     except WebSocketDisconnect:
         pass
     finally:

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 from OAuth2 import get_current_user
+from room_events import add_announcement, publish_announcement
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -19,6 +20,44 @@ class ScoreUpdate(BaseModel):
 class TurnUpdate(BaseModel):
     username: str = Field(min_length=1, max_length=20)
 
+class QuestionEvent(BaseModel):
+    category: int = Field(ge=1, le=5)
+    points: int
+    copy: int = Field(ge=1, le=2)
+
+class AnswerEvent(QuestionEvent):
+    option: str
+
+# Edit these names when you rename the categories on the board.
+CATEGORY_NAMES = {1: "catagory1", 2: "catagory2", 3: "catagory3", 4: "catagory4", 5: "catagory5"}
+
+def require_turn(db, code, user, event):
+    if event.points not in (200, 400, 600, 800, 1000):
+        raise HTTPException(status_code=422, detail="Invalid question points")
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if room.active_player_id != user.id or not db.query(models.room_member).filter_by(room_id=code, user_id=user.id).first():
+        raise HTTPException(status_code=403, detail="Only the player with the turn can choose")
+    return room
+
+@router.post("/{code}/events/question")
+async def announce_question(code: str, request: QuestionEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = require_turn(db, code, current_user, request)
+    item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار السؤال {request.points} في فئة "{CATEGORY_NAMES[request.category]}"')
+    db.commit()
+    await publish_announcement(db, item, room.admin_id)
+    return {"ok": True}
+
+@router.post("/{code}/events/answer")
+async def announce_answer(code: str, request: AnswerEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = require_turn(db, code, current_user, request)
+    if request.option not in ("A", "B", "C", "D"):
+        raise HTTPException(status_code=422, detail="Invalid answer option")
+    item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار الخيار "{request.option}" في السؤال {request.points} في الفئة "{CATEGORY_NAMES[request.category]}"')
+    db.commit()
+    await publish_announcement(db, item, room.admin_id)
+    return {"ok": True}
+
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
@@ -32,7 +71,7 @@ def room_data(db, room, user):
             "is_admin": room.admin_id == user.id}
 
 @router.post("/{code}/turn")
-def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
     if room.admin_id != current_user.id:
@@ -44,11 +83,13 @@ def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), cur
     if not db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first():
         raise HTTPException(status_code=404, detail="Player is not in this room")
     room.active_player_id = target.id
+    item = add_announcement(db, code, current_user.id, f'تم اعطاء الدور للاعب "{target.username}"')
     db.commit()
+    await publish_announcement(db, item, room.admin_id)
     return {"active_username": target.username}
 
 @router.post("/{code}/scores/increase")
-def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     if request.points not in (200, 400, 600, 800, 1000):
         raise HTTPException(status_code=422, detail="Points must be 200, 400, 600, 800, or 1000")
     room = db.query(models.room).filter_by(id=code).first()
@@ -60,7 +101,9 @@ def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db),
     member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
     member.points += request.points
+    item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
     db.commit()
+    await publish_announcement(db, item, room.admin_id)
     return {"username": target.username, "points": member.points, "added": request.points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -116,7 +159,7 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
     return {"message": "You left the room."}
 
 @router.delete("/{code}/members/{username}", status_code=status.HTTP_200_OK)
-def kick_member(code: str, username: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+async def kick_member(code: str, username: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
@@ -133,7 +176,9 @@ def kick_member(code: str, username: str, db: Session = Depends(get_db), current
     if room.active_player_id == target.id:
         room.active_player_id = None
     db.delete(membership)
+    item = add_announcement(db, code, current_user.id, f'قام الادمن بطرد اللاعب "{target.username}" من الروم')
     db.commit()
+    await publish_announcement(db, item, room.admin_id)
     return {"message": f"{username} was removed from the room"}
 
 @router.delete("/{code}", status_code=status.HTTP_204_NO_CONTENT)
