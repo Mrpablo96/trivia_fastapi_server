@@ -1,4 +1,27 @@
 import models
+import base64
+import binascii
+
+IMAGE_PREFIX = "__TRIVIA_IMAGE__:"
+
+def chat_image_content(value):
+    if not isinstance(value, str) or len(value) > 2_800_000:
+        return None
+    header, separator, encoded = value.partition(",")
+    if not separator or header not in ("data:image/png;base64", "data:image/jpeg;base64", "data:image/webp;base64"):
+        return None
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    if len(raw) > 2 * 1024 * 1024:
+        return None
+    matches = {
+        "data:image/png;base64": raw.startswith(b"\x89PNG\r\n\x1a\n"),
+        "data:image/jpeg;base64": raw.startswith(b"\xff\xd8\xff"),
+        "data:image/webp;base64": raw.startswith(b"RIFF") and raw[8:12] == b"WEBP",
+    }
+    return IMAGE_PREFIX + value if matches[header] else None
 
 
 class RoomChat:
@@ -41,7 +64,9 @@ chat = RoomChat()
 
 
 def message_data(item, admin_id):
-    return {"username": item.username, "content": item.content,
+    image = (item.content[len(IMAGE_PREFIX):] if item.user_id == admin_id and not item.is_system
+             and item.content.startswith(IMAGE_PREFIX) else None)
+    return {"username": item.username, "content": "" if image else item.content, "image": image,
             "is_admin": item.user_id == admin_id and not item.is_system,
             "is_system": bool(item.is_system), "created_at": item.created_at.isoformat()}
 

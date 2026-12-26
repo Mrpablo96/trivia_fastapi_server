@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import schema
 import models
 import uvicorn
-from room_events import chat, message_data
+from room_events import chat, message_data, chat_image_content, IMAGE_PREFIX
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -53,9 +53,6 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
         await websocket.send_json({"type": "history", "messages": [message_data(item, room.admin_id) for item in reversed(history)]})
         while True:
             data = await websocket.receive_json()
-            content = str(data.get("content", "")).strip()[:1000]
-            if not content:
-                continue
             room = db.query(models.room).filter_by(id=room_id).populate_existing().first()
             if not room:
                 await websocket.close(code=4404, reason="Room deleted")
@@ -66,6 +63,15 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             if room.admin_id != user.id and room.active_player_id != user.id:
                 await websocket.send_json({"type":"error", "detail":"Wait until the admin gives you the turn before sending chat messages"})
                 continue
+            if "image" in data:
+                content = chat_image_content(data["image"]) if room.admin_id == user.id else None
+                if not content:
+                    await websocket.send_json({"type":"error", "detail":"يمكن للأدمن فقط إرسال صورة PNG أو JPEG أو WebP بحجم لا يتجاوز 2 MB"})
+                    continue
+            else:
+                content = str(data.get("content", "")).strip()[:1000]
+                if not content or content.startswith(IMAGE_PREFIX):
+                    continue
             item = models.chat_message(room_id=room_id, user_id=user.id,
                                        username=user.username, content=content)
             db.add(item); db.commit(); db.refresh(item)
