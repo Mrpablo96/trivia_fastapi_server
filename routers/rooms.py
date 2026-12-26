@@ -45,6 +45,8 @@ def require_turn(db, code, user, event):
 async def announce_question(code: str, request: QuestionEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = require_turn(db, code, current_user, request)
     question = f"{request.category}_{request.points}{'_2' if request.copy == 2 else ''}.html"
+    if question in json.loads(room.question_results or "{}"):
+        raise HTTPException(status_code=409, detail="تمت الإجابة على هذا السؤال مسبقاً")
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
     room.current_question = question
