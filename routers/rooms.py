@@ -134,6 +134,9 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
     member.points += request.points
+    if room.active_player_id == target.id and room.current_question:
+        room.current_question = None
+        room.active_player_id = None
     item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
