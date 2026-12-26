@@ -34,6 +34,9 @@ def migrate_schema():
         if "active_player_id" not in columns:
             with engine.begin() as connection:
                 connection.execute(text('ALTER TABLE "room" ADD COLUMN active_player_id INTEGER NULL'))
+        if "current_question" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "room" ADD COLUMN current_question VARCHAR NULL'))
     inspector = inspect(engine)
     if "chat_message" in inspector.get_table_names():
         columns = {column["name"] for column in inspector.get_columns("chat_message")}
