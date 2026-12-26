@@ -88,6 +88,21 @@ async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db
     await publish_announcement(db, item, room.admin_id)
     return {"active_username": target.username}
 
+@router.post("/{code}/turn/end")
+async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    room = db.query(models.room).filter_by(id=code).first()
+    if not room: raise HTTPException(status_code=404, detail="Room not found")
+    if room.admin_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the room admin can end the turn")
+    target = db.query(models.user).filter_by(username=request.username).first()
+    if not target or room.active_player_id != target.id:
+        raise HTTPException(status_code=409, detail="This player does not have the turn")
+    room.active_player_id = None
+    item = add_announcement(db, code, current_user.id, f'اجابة خاطئة ! انتهى دور الاعب: "{target.username}"')
+    db.commit()
+    await publish_announcement(db, item, room.admin_id)
+    return {"ok": True}
+
 @router.post("/{code}/scores/increase")
 async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     if request.points not in (200, 400, 600, 800, 1000):
