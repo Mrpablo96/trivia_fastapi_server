@@ -45,7 +45,9 @@ def require_turn(db, code, user, event):
 async def announce_question(code: str, request: QuestionEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = require_turn(db, code, current_user, request)
     question = f"{request.category}_{request.points}{'_2' if request.copy == 2 else ''}.html"
-    if question in json.loads(room.question_results or "{}"):
+    result = json.loads(room.question_results or "{}").get(question)
+    attempts = json.loads(room.wrong_attempts or "{}").get(question, [])
+    if result in ("correct", "wrong") or current_user.id in attempts:
         raise HTTPException(status_code=409, detail="تمت الإجابة على هذا السؤال مسبقاً")
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
@@ -78,6 +80,16 @@ def mark_question(room, result):
     results[room.current_question] = result
     room.question_results = json.dumps(results)
 
+def mark_wrong_attempt(room, user_id):
+    if not room.current_question:
+        return
+    attempts = json.loads(room.wrong_attempts or "{}")
+    players = attempts.setdefault(room.current_question, [])
+    if user_id not in players:
+        players.append(user_id)
+    room.wrong_attempts = json.dumps(attempts)
+    mark_question(room, "wrong" if len(players) >= 2 else "retry")
+
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
@@ -85,6 +97,8 @@ def room_data(db, room, user):
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
             "question_results": json.loads(room.question_results or "{}"),
+            "blocked_questions": [question for question, players in json.loads(room.wrong_attempts or "{}").items()
+                                  if user.id in players],
             "selected_option": room.selected_option if room.active_player_id == user.id else None,
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
@@ -134,7 +148,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
     target = db.query(models.user).filter_by(username=request.username).first()
     if not target or room.active_player_id != target.id:
         raise HTTPException(status_code=409, detail="This player does not have the turn")
-    mark_question(room, "wrong")
+    mark_wrong_attempt(room, target.id)
     room.active_player_id = None
     room.current_question = None
     room.selected_option = None
