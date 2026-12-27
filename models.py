@@ -1,5 +1,5 @@
 from database import base
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Text, Boolean
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Text, Boolean, Float
 from datetime import datetime, timezone
 
 class user(base):
@@ -16,6 +16,7 @@ class room(base):
     admin_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     active_player_id = Column(Integer, ForeignKey('user.id'), nullable=True)
     current_question = Column(String, nullable=True)
+    question_deadline = Column(Float, nullable=True)
     selected_option = Column(String, nullable=True)
     question_results = Column(Text, nullable=True)
     wrong_attempts = Column(Text, nullable=True)

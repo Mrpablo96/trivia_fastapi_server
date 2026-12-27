@@ -1,12 +1,13 @@
 from secrets import randbelow
 import json
+import time
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from database import get_db
 import models
 from OAuth2 import get_current_user
-from room_events import add_announcement, publish_announcement
+from room_events import add_announcement, publish_announcement, player_can_act, question_expired
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -37,7 +38,7 @@ def require_turn(db, code, user, event):
         raise HTTPException(status_code=422, detail="Invalid question points")
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
-    if room.active_player_id != user.id or not db.query(models.room_member).filter_by(room_id=code, user_id=user.id).first():
+    if not player_can_act(room, user.id) or not db.query(models.room_member).filter_by(room_id=code, user_id=user.id).first():
         raise HTTPException(status_code=403, detail="Only the player with the turn can choose")
     return room
 
@@ -51,6 +52,8 @@ async def announce_question(code: str, request: QuestionEvent, db: Session = Dep
         raise HTTPException(status_code=409, detail="تمت الإجابة على هذا السؤال مسبقاً")
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
+    if not room.current_question:
+        room.question_deadline = time.time() + 60
     room.current_question = question
     item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار السؤال {request.points} في فئة "{CATEGORY_NAMES[request.category]}"')
     db.commit()
@@ -96,6 +99,10 @@ def room_data(db, room, user):
                .filter(models.room_member.room_id == room.id).all())
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
+            "question_deadline": room.question_deadline,
+            "server_time": time.time(),
+            "turn_expired": question_expired(room),
+            "answer_confirmed": room.selected_option is not None,
             "question_results": json.loads(room.question_results or "{}"),
             "blocked_questions": [question for question, players in json.loads(room.wrong_attempts or "{}").items()
                                   if user.id in players],
@@ -104,7 +111,7 @@ def room_data(db, room, user):
             "scores": {m.username: points for m, points in members},
             "admin_username": db.query(models.user.username).filter_by(id=room.admin_id).scalar(),
             "active_username": db.query(models.user.username).filter_by(id=room.active_player_id).scalar() if room.active_player_id else None,
-            "is_turn": room.active_player_id == user.id,
+            "is_turn": player_can_act(room, user.id),
             "is_admin": room.admin_id == user.id}
 
 @router.post("/{code}/turn")
@@ -119,8 +126,11 @@ async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db
         raise HTTPException(status_code=400, detail="The admin is the referee and cannot take a player turn")
     if not db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first():
         raise HTTPException(status_code=404, detail="Player is not in this room")
+    if room.current_question and room.active_player_id != target.id and (question_expired(room) or room.selected_option is not None):
+        raise HTTPException(status_code=409, detail="احكم على السؤال الحالي أولاً")
     if room.active_player_id != target.id:
         room.current_question = None
+        room.question_deadline = None
         room.selected_option = None
     room.active_player_id = target.id
     item = add_announcement(db, code, current_user.id, f'تم اعطاء الدور للاعب "{target.username}"')
@@ -135,6 +145,7 @@ async def close_question(code: str, db: Session = Depends(get_db), current_user=
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can close the question")
     room.current_question = None
+    room.question_deadline = None
     room.selected_option = None
     db.commit()
     return {"ok": True}
@@ -151,6 +162,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
     mark_wrong_attempt(room, target.id)
     room.active_player_id = None
     room.current_question = None
+    room.question_deadline = None
     room.selected_option = None
     item = add_announcement(db, code, current_user.id, f'اجابة خاطئة ! انتهى دور الاعب: "{target.username}"')
     db.commit()
@@ -173,6 +185,7 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     if room.active_player_id == target.id and room.current_question:
         mark_question(room, "correct")
         room.current_question = None
+        room.question_deadline = None
         room.selected_option = None
         room.active_player_id = None
     item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
@@ -221,6 +234,7 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
     if room.active_player_id == current_user.id:
         room.active_player_id = None
         room.current_question = None
+        room.question_deadline = None
         room.selected_option = None
     db.delete(membership)
     remaining = (db.query(models.room_member)
@@ -252,6 +266,7 @@ async def kick_member(code: str, username: str, db: Session = Depends(get_db), c
     if room.active_player_id == target.id:
         room.active_player_id = None
         room.current_question = None
+        room.question_deadline = None
         room.selected_option = None
     db.delete(membership)
     item = add_announcement(db, code, current_user.id, f'قام الادمن بطرد اللاعب "{target.username}" من الروم')

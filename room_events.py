@@ -1,6 +1,14 @@
 import models
 import base64
 import binascii
+import time
+
+def question_expired(room):
+    return (room.current_question is not None and room.selected_option is None
+            and room.question_deadline is not None and time.time() >= room.question_deadline)
+
+def player_can_act(room, user_id):
+    return room.active_player_id == user_id and not question_expired(room)
 
 IMAGE_PREFIX = "__TRIVIA_IMAGE__:"
 

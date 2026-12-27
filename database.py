@@ -37,6 +37,9 @@ def migrate_schema():
         if "current_question" not in columns:
             with engine.begin() as connection:
                 connection.execute(text('ALTER TABLE "room" ADD COLUMN current_question VARCHAR NULL'))
+        if "question_deadline" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "room" ADD COLUMN question_deadline FLOAT NULL'))
         if "selected_option" not in columns:
             with engine.begin() as connection:
                 connection.execute(text('ALTER TABLE "room" ADD COLUMN selected_option VARCHAR NULL'))
