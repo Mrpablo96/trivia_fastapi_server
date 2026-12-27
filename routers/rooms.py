@@ -52,6 +52,13 @@ async def announce_question(code: str, request: QuestionEvent, db: Session = Dep
         raise HTTPException(status_code=409, detail="تمت الإجابة على هذا السؤال مسبقاً")
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
+    if result == "retry" and not room.current_question:
+        counts = json.loads(room.steal_counts or "{}")
+        key = str(current_user.id)
+        if counts.get(key, 0) >= 2:
+            raise HTTPException(status_code=409, detail="انتهت محاولات سرقة الإجابة")
+        counts[key] = counts.get(key, 0) + 1
+        room.steal_counts = json.dumps(counts)
     if not room.current_question:
         room.question_deadline = time.time() + 60
     room.current_question = question
@@ -97,14 +104,23 @@ def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
                .filter(models.room_member.room_id == room.id).all())
+    results = json.loads(room.question_results or "{}")
+    is_steal = bool(room.current_question and results.get(room.current_question) == "retry")
+    question_points = int(room.current_question.split("_")[1].split(".")[0]) if room.current_question else None
+    attempts = json.loads(room.wrong_attempts or "{}")
+    remaining = max(0, 2 - json.loads(room.steal_counts or "{}").get(str(user.id), 0))
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
+            "current_question_is_steal": is_steal,
+            "current_question_value": question_points // 2 if is_steal else question_points,
+            "discounted_questions": list(attempts),
+            "steals_remaining": remaining,
             "question_deadline": room.question_deadline,
             "server_time": time.time(),
             "turn_expired": question_expired(room),
             "answer_confirmed": room.selected_option is not None,
             "question_results": json.loads(room.question_results or "{}"),
-            "blocked_questions": [question for question, players in json.loads(room.wrong_attempts or "{}").items()
+            "blocked_questions": [question for question, players in attempts.items()
                                   if user.id in players],
             "selected_option": room.selected_option if room.active_player_id == user.id else None,
             "players": [m.username for m, _ in members],
@@ -181,17 +197,21 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     if not target: raise HTTPException(status_code=404, detail="Player not found")
     member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
-    member.points += request.points
+    awarded_points = request.points
+    if room.active_player_id == target.id and room.current_question:
+        if json.loads(room.question_results or "{}").get(room.current_question) == "retry":
+            awarded_points = int(room.current_question.split("_")[1].split(".")[0]) // 2
+    member.points += awarded_points
     if room.active_player_id == target.id and room.current_question:
         mark_question(room, "correct")
         room.current_question = None
         room.question_deadline = None
         room.selected_option = None
         room.active_player_id = None
-    item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
+    item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {awarded_points} نقطة للاعب "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
-    return {"username": target.username, "points": member.points, "added": request.points}
+    return {"username": target.username, "points": member.points, "added": awarded_points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=Depends(get_current_user)):

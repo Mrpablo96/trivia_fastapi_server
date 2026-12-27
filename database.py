@@ -49,6 +49,9 @@ def migrate_schema():
         if "wrong_attempts" not in columns:
             with engine.begin() as connection:
                 connection.execute(text('ALTER TABLE "room" ADD COLUMN wrong_attempts TEXT NULL'))
+        if "steal_counts" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "room" ADD COLUMN steal_counts TEXT NULL'))
     inspector = inspect(engine)
     if "chat_message" in inspector.get_table_names():
         columns = {column["name"] for column in inspector.get_columns("chat_message")}
