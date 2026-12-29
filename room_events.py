@@ -70,6 +70,9 @@ class RoomChat:
 
 chat = RoomChat()
 
+async def play_room_sound(room_id, sound):
+    await chat.broadcast(room_id, {"type": "game_sound", "sound": sound})
+
 
 def message_data(item, admin_id):
     image = (item.content[len(IMAGE_PREFIX):] if item.user_id == admin_id and not item.is_system

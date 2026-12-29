@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 from OAuth2 import get_current_user
-from room_events import add_announcement, publish_announcement, player_can_act, question_expired
+from room_events import add_announcement, publish_announcement, player_can_act, question_expired, play_room_sound
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -158,6 +158,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
     item = add_announcement(db, code, current_user.id, f'اجابة خاطئة ! انتهى دور الاعب: "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
+    await play_room_sound(code, "wrong")
     return {"ok": True}
 
 @router.post("/{code}/scores/increase")
@@ -182,6 +183,7 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
+    await play_room_sound(code, "points")
     return {"username": target.username, "points": member.points, "added": request.points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -194,7 +196,7 @@ def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=
     return room_data(db, room, current_user)
 
 @router.post("/{code}/join")
-def join_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+async def join_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
     exists = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
@@ -202,6 +204,7 @@ def join_room(code: str, db: Session = Depends(get_db), current_user=Depends(get
     if not exists:
         if members >= room.capacity: raise HTTPException(status_code=409, detail="Room is full")
         db.add(models.room_member(room_id=code, user_id=current_user.id)); db.commit()
+        await play_room_sound(code, "join")
     return room_data(db, room, current_user)
 
 @router.get("/{code}")
@@ -213,7 +216,7 @@ def get_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_
     return room_data(db, room, current_user)
 
 @router.post("/{code}/leave")
-def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+async def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
@@ -237,6 +240,7 @@ def leave_room(code: str, db: Session = Depends(get_db), current_user=Depends(ge
         db.commit()
         return {"message": "You left the room. The empty room was closed."}
     db.commit()
+    await play_room_sound(code, "leave")
     return {"message": "You left the room."}
 
 @router.delete("/{code}/members/{username}", status_code=status.HTTP_200_OK)
@@ -263,6 +267,7 @@ async def kick_member(code: str, username: str, db: Session = Depends(get_db), c
     item = add_announcement(db, code, current_user.id, f'قام الادمن بطرد اللاعب "{target.username}" من الروم')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
+    await play_room_sound(code, "leave")
     return {"message": f"{username} was removed from the room"}
 
 @router.delete("/{code}", status_code=status.HTTP_204_NO_CONTENT)
