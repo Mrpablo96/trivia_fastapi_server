@@ -19,8 +19,6 @@ class room(base):
     question_deadline = Column(Float, nullable=True)
     selected_option = Column(String, nullable=True)
     question_results = Column(Text, nullable=True)
-    wrong_attempts = Column(Text, nullable=True)
-    steal_counts = Column(Text, nullable=True)
 
 class room_member(base):
     __tablename__ = 'room_member'

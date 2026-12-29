@@ -13,7 +13,7 @@ router = APIRouter(prefix="/rooms", tags=["rooms"])
 
 class RoomInput(BaseModel):
     name: str = Field(min_length=3, max_length=20)
-    capacity: int = Field(ge=2, le=10)
+    capacity: int = Field(ge=2, le=11)
 
 class ScoreUpdate(BaseModel):
     username: str = Field(min_length=1, max_length=20)
@@ -46,19 +46,11 @@ def require_turn(db, code, user, event):
 async def announce_question(code: str, request: QuestionEvent, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = require_turn(db, code, current_user, request)
     question = f"{request.category}_{request.points}{'_2' if request.copy == 2 else ''}.html"
-    result = json.loads(room.question_results or "{}").get(question)
-    attempts = json.loads(room.wrong_attempts or "{}").get(question, [])
-    if result in ("correct", "wrong") or current_user.id in attempts:
+    result = question_results(room).get(question)
+    if result in ("correct", "wrong"):
         raise HTTPException(status_code=409, detail="تمت الإجابة على هذا السؤال مسبقاً")
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
-    if result == "retry" and not room.current_question:
-        counts = json.loads(room.steal_counts or "{}")
-        key = str(current_user.id)
-        if counts.get(key, 0) >= 2:
-            raise HTTPException(status_code=409, detail="انتهت محاولات سرقة الإجابة")
-        counts[key] = counts.get(key, 0) + 1
-        room.steal_counts = json.dumps(counts)
     if not room.current_question:
         room.question_deadline = time.time() + 60
     room.current_question = question
@@ -83,45 +75,28 @@ async def announce_answer(code: str, request: AnswerEvent, db: Session = Depends
     await publish_announcement(db, item, room.admin_id)
     return {"ok": True}
 
+def question_results(room):
+    results = json.loads(room.question_results or "{}")
+    return {question: "wrong" if result == "retry" else result for question, result in results.items()}
+
 def mark_question(room, result):
     if not room.current_question:
         return
-    results = json.loads(room.question_results or "{}")
+    results = question_results(room)
     results[room.current_question] = result
     room.question_results = json.dumps(results)
-
-def mark_wrong_attempt(room, user_id):
-    if not room.current_question:
-        return
-    attempts = json.loads(room.wrong_attempts or "{}")
-    players = attempts.setdefault(room.current_question, [])
-    if user_id not in players:
-        players.append(user_id)
-    room.wrong_attempts = json.dumps(attempts)
-    mark_question(room, "wrong" if len(players) >= 2 else "retry")
 
 def room_data(db, room, user):
     members = (db.query(models.user, models.room_member.points)
                .join(models.room_member, models.user.id == models.room_member.user_id)
                .filter(models.room_member.room_id == room.id).all())
-    results = json.loads(room.question_results or "{}")
-    is_steal = bool(room.current_question and results.get(room.current_question) == "retry")
-    question_points = int(room.current_question.split("_")[1].split(".")[0]) if room.current_question else None
-    attempts = json.loads(room.wrong_attempts or "{}")
-    remaining = max(0, 2 - json.loads(room.steal_counts or "{}").get(str(user.id), 0))
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
             "current_question": room.current_question,
-            "current_question_is_steal": is_steal,
-            "current_question_value": question_points // 2 if is_steal else question_points,
-            "discounted_questions": list(attempts),
-            "steals_remaining": remaining,
             "question_deadline": room.question_deadline,
             "server_time": time.time(),
             "turn_expired": question_expired(room),
             "answer_confirmed": room.selected_option is not None,
-            "question_results": json.loads(room.question_results or "{}"),
-            "blocked_questions": [question for question, players in attempts.items()
-                                  if user.id in players],
+            "question_results": question_results(room),
             "selected_option": room.selected_option if room.active_player_id == user.id else None,
             "players": [m.username for m, _ in members],
             "scores": {m.username: points for m, points in members},
@@ -175,7 +150,7 @@ async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(g
     target = db.query(models.user).filter_by(username=request.username).first()
     if not target or room.active_player_id != target.id:
         raise HTTPException(status_code=409, detail="This player does not have the turn")
-    mark_wrong_attempt(room, target.id)
+    mark_question(room, "wrong")
     room.active_player_id = None
     room.current_question = None
     room.question_deadline = None
@@ -197,21 +172,17 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
     if not target: raise HTTPException(status_code=404, detail="Player not found")
     member = db.query(models.room_member).filter_by(room_id=code, user_id=target.id).first()
     if not member: raise HTTPException(status_code=404, detail="Player is not in this room")
-    awarded_points = request.points
-    if room.active_player_id == target.id and room.current_question:
-        if json.loads(room.question_results or "{}").get(room.current_question) == "retry":
-            awarded_points = int(room.current_question.split("_")[1].split(".")[0]) // 2
-    member.points += awarded_points
+    member.points += request.points
     if room.active_player_id == target.id and room.current_question:
         mark_question(room, "correct")
         room.current_question = None
         room.question_deadline = None
         room.selected_option = None
         room.active_player_id = None
-    item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {awarded_points} نقطة للاعب "{target.username}"')
+    item = add_announcement(db, code, current_user.id, f'قام الادمن بزيادة {request.points} نقطة للاعب "{target.username}"')
     db.commit()
     await publish_announcement(db, item, room.admin_id)
-    return {"username": target.username, "points": member.points, "added": awarded_points}
+    return {"username": target.username, "points": member.points, "added": request.points}
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
