@@ -33,11 +33,16 @@ class AnswerEvent(QuestionEvent):
 # Edit these names when you rename the categories on the board.
 CATEGORY_NAMES = {1: "catagory1", 2: "catagory2", 3: "catagory3", 4: "catagory4", 5: "catagory5"}
 
+def require_open_room(room):
+    if room.end_message:
+        raise HTTPException(status_code=409, detail=room.end_message)
+
 def require_turn(db, code, user, event):
     if event.points not in (200, 400, 600, 800, 1000):
         raise HTTPException(status_code=422, detail="Invalid question points")
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if not player_can_act(room, user.id) or not db.query(models.room_member).filter_by(room_id=code, user_id=user.id).first():
         raise HTTPException(status_code=403, detail="Only the player with the turn can choose")
     return room
@@ -91,6 +96,7 @@ def room_data(db, room, user):
                .join(models.room_member, models.user.id == models.room_member.user_id)
                .filter(models.room_member.room_id == room.id).all())
     return {"id": room.id, "name": room.name, "capacity": room.capacity,
+            "end_message": room.end_message,
             "current_question": room.current_question,
             "question_deadline": room.question_deadline,
             "server_time": time.time(),
@@ -109,6 +115,7 @@ def room_data(db, room, user):
 async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can give the turn")
     target = db.query(models.user).filter_by(username=request.username).first()
@@ -133,6 +140,7 @@ async def give_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db
 async def close_question(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can close the question")
     room.current_question = None
@@ -145,6 +153,7 @@ async def close_question(code: str, db: Session = Depends(get_db), current_user=
 async def end_wrong_turn(code: str, request: TurnUpdate, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can end the turn")
     target = db.query(models.user).filter_by(username=request.username).first()
@@ -167,6 +176,7 @@ async def update_score(code: str, request: ScoreUpdate, db: Session = Depends(ge
         raise HTTPException(status_code=422, detail="Points must be 200, 400, 600, 800, or 1000")
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can update scores")
     target = db.query(models.user).filter_by(username=request.username).first()
@@ -199,6 +209,7 @@ def create_room(request: RoomInput, db: Session = Depends(get_db), current_user=
 async def join_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     exists = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
     members = db.query(models.room_member).filter_by(room_id=code).count()
     if not exists:
@@ -220,6 +231,7 @@ async def leave_room(code: str, db: Session = Depends(get_db), current_user=Depe
     room = db.query(models.room).filter_by(id=code).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id == current_user.id:
         raise HTTPException(status_code=409, detail="The room admin must end the room")
     membership = db.query(models.room_member).filter_by(room_id=code, user_id=current_user.id).first()
@@ -248,6 +260,7 @@ async def kick_member(code: str, username: str, db: Session = Depends(get_db), c
     room = db.query(models.room).filter_by(id=code).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    require_open_room(room)
     if room.admin_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the room admin can kick players")
     target = db.query(models.user).filter_by(username=username).first()
@@ -270,11 +283,33 @@ async def kick_member(code: str, username: str, db: Session = Depends(get_db), c
     await play_room_sound(code, "leave")
     return {"message": f"{username} was removed from the room"}
 
-@router.delete("/{code}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+@router.delete("/{code}")
+async def delete_room(code: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     room = db.query(models.room).filter_by(id=code).first()
     if not room: raise HTTPException(status_code=404, detail="Room not found")
     if room.admin_id != current_user.id: raise HTTPException(status_code=403, detail="Only the room admin can delete it")
-    db.query(models.room_member).filter_by(room_id=code).delete()
-    db.query(models.chat_message).filter_by(room_id=code).delete()
-    db.delete(room); db.commit()
+    if room.end_message:
+        return {"end_message": room.end_message}
+    players = (db.query(models.user.username, models.room_member.points)
+               .join(models.room_member, models.user.id == models.room_member.user_id)
+               .filter(models.room_member.room_id == code, models.room_member.user_id != room.admin_id)
+               .order_by(models.user.username).all())
+    if not players:
+        message = "انتهت اللعبة ! لا يوجد فائز"
+    else:
+        top_points = max(points for _, points in players)
+        winners = [name for name, points in players if points == top_points]
+        if len(winners) == 1:
+            message = f'انتهت اللعبة ! الفائز هو "{winners[0]}" بأجمالي نقاط : ({top_points})'
+        else:
+            names = "، ".join(winners)
+            message = f'انتهت اللعبة ! الفائزون هم "{names}" بأجمالي نقاط : ({top_points})'
+    room.end_message = message
+    room.active_player_id = None
+    room.current_question = None
+    room.question_deadline = None
+    room.selected_option = None
+    db.commit()
+    from room_events import chat
+    await chat.broadcast(code, {"type": "game_ended", "message": message})
+    return {"end_message": message}

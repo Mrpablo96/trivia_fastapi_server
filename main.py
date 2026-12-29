@@ -45,6 +45,11 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
         if not membership:
             await websocket.close(code=4403, reason="Room membership required")
             return
+        if room.end_message:
+            await websocket.accept()
+            await websocket.send_json({"type": "game_ended", "message": room.end_message})
+            await websocket.close(code=4410)
+            return
         online = await chat.connect(room_id, user.username, websocket)
         connected = True
         await chat.broadcast(room_id, {"type":"presence_snapshot", "online":online})
@@ -56,6 +61,10 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             room = db.query(models.room).filter_by(id=room_id).populate_existing().first()
             if not room:
                 await websocket.close(code=4404, reason="Room deleted")
+                return
+            if room.end_message:
+                await websocket.send_json({"type": "game_ended", "message": room.end_message})
+                await websocket.close(code=4410)
                 return
             if not db.query(models.room_member).filter_by(room_id=room_id, user_id=user.id).first():
                 await websocket.close(code=4403, reason="Room membership required")

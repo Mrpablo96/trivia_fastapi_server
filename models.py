@@ -19,6 +19,7 @@ class room(base):
     question_deadline = Column(Float, nullable=True)
     selected_option = Column(String, nullable=True)
     question_results = Column(Text, nullable=True)
+    end_message = Column(Text, nullable=True)
 
 class room_member(base):
     __tablename__ = 'room_member'
