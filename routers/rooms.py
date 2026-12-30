@@ -57,7 +57,7 @@ async def announce_question(code: str, request: QuestionEvent, db: Session = Dep
     if room.current_question and room.current_question != question:
         raise HTTPException(status_code=409, detail="A question is already active")
     if not room.current_question:
-        room.question_deadline = time.time() + 60
+        room.question_deadline = time.time() + 45
     room.current_question = question
     item = add_announcement(db, code, current_user.id, f'الاعب "{current_user.username}" اختار السؤال {request.points} في فئة "{CATEGORY_NAMES[request.category]}"')
     db.commit()
