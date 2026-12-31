@@ -10,6 +10,13 @@ def question_expired(room):
 def player_can_act(room, user_id):
     return room.active_player_id == user_id and not question_expired(room)
 
+def room_chat_public(room):
+    return room.active_player_id is None or question_expired(room)
+
+def player_can_chat(room, user_id):
+    return (not room.end_message and
+            (room.admin_id == user_id or room_chat_public(room) or player_can_act(room, user_id)))
+
 IMAGE_PREFIX = "__TRIVIA_IMAGE__:"
 
 def chat_image_content(value):

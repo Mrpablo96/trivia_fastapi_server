@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import schema
 import models
 import uvicorn
-from room_events import chat, message_data, chat_image_content, IMAGE_PREFIX, player_can_act
+from room_events import chat, message_data, chat_image_content, IMAGE_PREFIX, player_can_chat
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -69,8 +69,8 @@ async def room_chat(websocket: WebSocket, room_id: str, token: str):
             if not db.query(models.room_member).filter_by(room_id=room_id, user_id=user.id).first():
                 await websocket.close(code=4403, reason="Room membership required")
                 return
-            if room.admin_id != user.id and not player_can_act(room, user.id):
-                await websocket.send_json({"type":"error", "detail":"Wait until the admin gives you the turn before sending chat messages"})
+            if not player_can_chat(room, user.id):
+                await websocket.send_json({"type":"error", "detail":"انتظر حتى ينتهي الدور لإرسال رسالة"})
                 continue
             if "image" in data:
                 content = chat_image_content(data["image"]) if room.admin_id == user.id else None

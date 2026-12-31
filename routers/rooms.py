@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 from OAuth2 import get_current_user
-from room_events import add_announcement, publish_announcement, player_can_act, question_expired, play_room_sound
+from room_events import add_announcement, publish_announcement, player_can_act, question_expired, play_room_sound, player_can_chat
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -109,6 +109,7 @@ def room_data(db, room, user):
             "admin_username": db.query(models.user.username).filter_by(id=room.admin_id).scalar(),
             "active_username": db.query(models.user.username).filter_by(id=room.active_player_id).scalar() if room.active_player_id else None,
             "is_turn": player_can_act(room, user.id),
+            "can_chat": player_can_chat(room, user.id),
             "is_admin": room.admin_id == user.id}
 
 @router.post("/{code}/turn")
